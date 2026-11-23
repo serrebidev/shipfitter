@@ -384,22 +384,53 @@ pub fn dmg(bundle: &Path, output: &Path) -> Result<()> {
 	fs::create_dir_all(&staging)?;
 	run(Command::new("ditto").arg(bundle).arg(staging.join(name)), "Copying the bundle")?;
 	run(Command::new("ln").arg("-s").arg("/Applications").arg(staging.join("Applications")), "Linking Applications")?;
-	run(
-		Command::new("hdiutil")
-			.args(["create", "-format", "UDZO", "-ov", "-volname"])
-			.arg(volume)
-			.arg("-srcfolder")
-			.arg(&staging)
-			.arg(output),
-		"hdiutil create",
-	)?;
+	let version = Command::new("sw_vers").arg("-productVersion").output()?;
+	if !version.status.success() {
+		return Err("sw_vers -productVersion failed".into());
+	}
+	if uses_diskutil_image(&version.stdout)? {
+		run(
+			Command::new("diskutil")
+				.args(["image", "create", "from", "--format", "UDZO", "--volumeName"])
+				.arg(volume)
+				.arg(&staging)
+				.arg(output),
+			"diskutil image create from",
+		)?;
+	} else {
+		run(
+			Command::new("hdiutil")
+				.args(["create", "-format", "UDZO", "-ov", "-volname"])
+				.arg(volume)
+				.arg("-srcfolder")
+				.arg(&staging)
+				.arg(output),
+			"hdiutil create",
+		)?;
+	}
 	let _ = fs::remove_dir_all(&staging);
 	Ok(())
+}
+
+// macOS 27 deprecates hdiutil create and supports folders as diskutil image sources.
+fn uses_diskutil_image(version: &[u8]) -> Result<bool> {
+	let version = std::str::from_utf8(version)?.trim();
+	let major = version.split('.').next().ok_or("macOS version is missing")?.parse::<u32>()?;
+	Ok(major >= 27)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn chooses_disk_image_tool_by_macos_version() {
+		assert!(!uses_diskutil_image(b"15.7.2\n").unwrap());
+		assert!(!uses_diskutil_image(b"26.7\n").unwrap());
+		assert!(uses_diskutil_image(b"27.2.1\n").unwrap());
+		assert!(uses_diskutil_image(b"28\n").unwrap());
+		assert!(uses_diskutil_image(b"").is_err());
+	}
 
 	#[test]
 	fn decodes_base64() {
